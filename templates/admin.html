@@ -65,5 +65,62 @@
       {% endfor %}
     </tbody>
   </table>
+
+  <section style="margin: 30px 15px; padding:15px; border:1px solid #ddd; border-radius:8px; background:#fafafa;">
+    <h2 style="margin-top:0;">Normalisation import Parcoursup</h2>
+    <p>Collez ici votre tableau (TSV depuis Excel) pour corriger automatiquement les téléphones/e-mails au format attendu.</p>
+    <textarea id="tsvInput" rows="10" style="width:100%; font-family:monospace;"></textarea>
+    <div style="margin-top:10px; display:flex; gap:10px; flex-wrap:wrap;">
+      <button type="button" class="btn save" onclick="normalizeParcoursup()">🔧 Normaliser</button>
+      <button type="button" class="btn download" onclick="copyResult()">📋 Copier résultat</button>
+    </div>
+    <p id="normalizeInfo" style="margin-top:10px;"></p>
+    <textarea id="tsvOutput" rows="10" style="width:100%; font-family:monospace; margin-top:8px;" placeholder="Résultat normalisé..."></textarea>
+  </section>
+
+  <script>
+    async function normalizeParcoursup() {
+      const input = document.getElementById('tsvInput').value;
+      const info = document.getElementById('normalizeInfo');
+      const output = document.getElementById('tsvOutput');
+
+      info.textContent = "Traitement en cours...";
+      output.value = "";
+
+      try {
+        const res = await fetch('/api/parcoursup/normalize', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tsv: input })
+        });
+
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          info.textContent = "❌ " + (data.error || "Erreur de normalisation");
+          return;
+        }
+
+        output.value = data.tsv;
+        info.textContent = `✅ ${data.rows} ligne(s) traitée(s), ${data.corrections.length} correction(s) appliquée(s).`;
+      } catch (e) {
+        info.textContent = "❌ Erreur réseau/serveur pendant la normalisation.";
+      }
+    }
+
+    async function copyResult() {
+      const output = document.getElementById('tsvOutput').value;
+      const info = document.getElementById('normalizeInfo');
+      if (!output.trim()) {
+        info.textContent = "⚠️ Aucun résultat à copier.";
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(output);
+        info.textContent = "✅ Résultat copié dans le presse-papiers.";
+      } catch (e) {
+        info.textContent = "⚠️ Copie impossible automatiquement (permissions navigateur).";
+      }
+    }
+  </script>
 </body>
 </html>
