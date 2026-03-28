@@ -1,5 +1,5 @@
-from flask import Flask, render_template, request, redirect, send_file, session, url_for, flash
-import os, json, zipfile
+from flask import Flask, render_template, request, redirect, send_file, session, url_for, flash, jsonify
+import os, json, zipfile, re
 from werkzeug.utils import secure_filename
 from fpdf import FPDF
 from datetime import datetime
@@ -30,6 +30,51 @@ def clean_text(text):
     if not isinstance(text, str):
         text = str(text)
     return unicodedata.normalize('NFKD', text).encode('latin-1', 'ignore').decode('latin-1')
+
+
+def normalize_phone(phone):
+    raw = (phone or "").strip()
+    if not raw:
+        return ""
+
+    # Évite les valeurs de type "5,94694E+11"
+    raw = raw.replace(",", ".")
+    if re.match(r"^\d+(\.\d+)?e[+-]?\d+$", raw, flags=re.IGNORECASE):
+        return ""
+
+    digits = re.sub(r"\D", "", raw)
+    if not digits:
+        return ""
+
+    if digits.startswith("33") and len(digits) == 11:
+        digits = "0" + digits[2:]
+
+    if len(digits) == 10 and digits.startswith("0"):
+        return digits
+
+    return ""
+
+
+def normalize_email(email):
+    value = (email or "").strip().lower()
+    if not value:
+        return ""
+
+    # Validation simple suffisante pour l'import
+    if re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", value):
+        return value
+    return ""
+
+
+def normalize_parcoursup_row(row):
+    """
+    row attendu:
+      {Nom, Prenom, Telephone, Mail, Formation, Mode}
+    """
+    clean_row = dict(row)
+    clean_row["Telephone"] = normalize_phone(row.get("Telephone", ""))
+    clean_row["Mail"] = normalize_email(row.get("Mail", ""))
+    return clean_row
 
 def save_data(entry):
     if not os.path.exists(DATA_FILE):
@@ -140,6 +185,56 @@ def admin():
     with open(DATA_FILE) as f:
         data = json.load(f)
     return render_template('admin.html', data=data)
+
+
+@app.route('/api/parcoursup/normalize', methods=['POST'])
+def api_normalize_parcoursup():
+    """
+    Reçoit du TSV brut collé depuis Excel et renvoie un TSV nettoyé pour Parcoursup.
+    """
+    payload = request.get_json(silent=True) or {}
+    tsv = payload.get("tsv", "")
+    if not isinstance(tsv, str) or not tsv.strip():
+        return jsonify({"ok": False, "error": "TSV manquant"}), 400
+
+    lines = [ln for ln in tsv.splitlines() if ln.strip()]
+    if len(lines) < 2:
+        return jsonify({"ok": False, "error": "Aucune donnée à traiter"}), 400
+
+    headers = lines[0].split("\t")
+    expected = ["Nom", "Prenom", "Telephone", "Mail", "Formation", "Mode"]
+    if headers != expected:
+        return jsonify({
+            "ok": False,
+            "error": f"En-têtes invalides. Attendu: {expected}"
+        }), 400
+
+    fixed_lines = ["\t".join(expected)]
+    corrections = []
+
+    for i, line in enumerate(lines[1:], start=2):
+        cols = line.split("\t")
+        if len(cols) < len(expected):
+            cols = cols + [""] * (len(expected) - len(cols))
+        row = dict(zip(expected, cols[:len(expected)]))
+        clean_row = normalize_parcoursup_row(row)
+        fixed_lines.append("\t".join(clean_row.get(h, "") for h in expected))
+
+        if row.get("Telephone", "") != clean_row["Telephone"] or row.get("Mail", "") != clean_row["Mail"]:
+            corrections.append({
+                "line": i,
+                "telephone_before": row.get("Telephone", ""),
+                "telephone_after": clean_row["Telephone"],
+                "mail_before": row.get("Mail", ""),
+                "mail_after": clean_row["Mail"]
+            })
+
+    return jsonify({
+        "ok": True,
+        "rows": len(lines) - 1,
+        "corrections": corrections,
+        "tsv": "\n".join(fixed_lines)
+    })
 
 @app.route('/download/<folder>')
 def download(folder):
